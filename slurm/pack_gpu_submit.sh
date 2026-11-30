@@ -9,6 +9,8 @@
 #   MEM        memory per GPU job     default: 64G
 #   PARTITION  default: rai-gpu-grn. QOS, ACCOUNT and (on Blackwell) CONDA_ENV_NAME
 #              follow from it unless set:
+#                dbrown-gpu-np      A6000 (notchpeak)    dbrown-gpu-np / dbrown-gpu-np
+#                soc-gpu-kp         P100 (kingspeak)     soc-gpu-kp / soc-gpu-kp
 #                rai-gpu-grn        H200             rai-gpu-grn / rai
 #                granite-gpu        H100 NVL, L40S   granite-gpu / dbrown
 #                soc-gpu-class-grn  RTX PRO 6000/4000 Blackwell (sm_120)
@@ -29,7 +31,14 @@ case "$PARTITION" in
     soc-gpu-class-grn)
         QOS="${QOS:-soc-gpu-students-grn}"; ACCOUNT="${ACCOUNT:-dbrown}"
         export CONDA_ENV_NAME="${CONDA_ENV_NAME:-cpl_gpu_bw}" ;;
+    dbrown-gpu-np)      # notchpeak, A6000
+        QOS="${QOS:-dbrown-gpu-np}"; ACCOUNT="${ACCOUNT:-dbrown-gpu-np}"; CLUSTER="${CLUSTER:-notchpeak}" ;;
+    soc-gpu-kp)         # kingspeak, P100 (sm_60: cpl_gpu must still have kernels for it)
+        QOS="${QOS:-soc-gpu-kp}"; ACCOUNT="${ACCOUNT:-soc-gpu-kp}"; CLUSTER="${CLUSTER:-kingspeak}" ;;
 esac
+# Partitions on other CHPC clusters need `sbatch --clusters`; CLUSTER is empty on granite.
+CLUSTER="${CLUSTER:-}"
+export CONDA_ENV_NAME="${CONDA_ENV_NAME:-cpl_gpu}"
 if [[ -z "${QOS:-}" || -z "${ACCOUNT:-}" ]]; then
     echo "ERROR: set QOS and ACCOUNT for partition ${PARTITION}"
     exit 1
@@ -64,7 +73,7 @@ submit_packed() {
     echo "${name}: ${#tasks[@]} task(s) on ${#groups[@]} GPU(s) [${groups[*]}]" \
          "${PARTITION}/${QOS}/${ACCOUNT}, ${CPUS} CPUs, ${MEM}, ${time}, env ${CONDA_ENV_NAME:-?}"
     TASK_GROUPS="${groups[*]}" INNER="$inner" \
-        sbatch --job-name="$name" --array="1-${#groups[@]}" --time="$time" \
+        sbatch ${CLUSTER:+--clusters="$CLUSTER"} --job-name="$name" --array="1-${#groups[@]}" --time="$time" \
             --partition="$PARTITION" --qos="$QOS" --account="$ACCOUNT" \
             --gres=gpu:1 --cpus-per-task="$CPUS" --mem="$MEM" \
             slurm/pack_gpu.sbatch

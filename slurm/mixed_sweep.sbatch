@@ -21,8 +21,9 @@ LINE="$(sed -n "${SLURM_ARRAY_TASK_ID}p" "${REPO_ROOT}/${MANIFEST}")"
 IFS=$'\t' read -r CONFIG_REL RUN_REL <<< "$LINE"
 CONFIG_PATH="${REPO_ROOT}/${CONFIG_REL}"
 RUN_PATH="${REPO_ROOT}/${RUN_REL}"
-# SMOKE=1: write under runs/_smoke_mixed_sweep/ so no real run dir/sentinel is touched.
-[[ -n "${SMOKE:-}" ]] && RUN_PATH="${REPO_ROOT}/runs/_smoke_mixed_sweep/${RUN_REL#runs/}"
+# SMOKE=<tag>: write under runs/_smoke_mixed_sweep/<tag>/ so no real run dir/sentinel is touched
+# and smoke tests of different partitions never share a folder.
+[[ -n "${SMOKE:-}" ]] && RUN_PATH="${REPO_ROOT}/runs/_smoke_mixed_sweep/${SMOKE}/${RUN_REL#runs/}"
 # TRAIN_SETS: extra "--set k=v" overrides for train.py (space-separated k=v list).
 SET_ARGS=(); for kv in ${TRAIN_SETS:-}; do SET_ARGS+=(--set "$kv"); done
 DEVICE="${DEVICE:-cuda}"

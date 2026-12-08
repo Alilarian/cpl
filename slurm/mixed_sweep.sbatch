@@ -20,10 +20,13 @@ LINE="$(sed -n "${SLURM_ARRAY_TASK_ID}p" "${REPO_ROOT}/${MANIFEST}")"
 [[ -n "$LINE" ]] || { echo "No manifest entry for task ${SLURM_ARRAY_TASK_ID}"; exit 1; }
 IFS=$'\t' read -r CONFIG_REL RUN_REL <<< "$LINE"
 CONFIG_PATH="${REPO_ROOT}/${CONFIG_REL}"
-RUN_PATH="${REPO_ROOT}/${RUN_REL}"
+# RUNS_ROOT=<dir>: write the run folders (and W&B files) under <dir> instead of the repo, e.g. on scratch.
+OUT_ROOT="${RUNS_ROOT:-$REPO_ROOT}"
+[[ -n "${RUNS_ROOT:-}" ]] && export WANDB_DIR="${WANDB_DIR:-$RUNS_ROOT}"
+RUN_PATH="${OUT_ROOT}/${RUN_REL}"
 # SMOKE=<tag>: write under runs/_smoke_mixed_sweep/<tag>/ so no real run dir/sentinel is touched
 # and smoke tests of different partitions never share a folder.
-[[ -n "${SMOKE:-}" ]] && RUN_PATH="${REPO_ROOT}/runs/_smoke_mixed_sweep/${SMOKE}/${RUN_REL#runs/}"
+[[ -n "${SMOKE:-}" ]] && RUN_PATH="${OUT_ROOT}/runs/_smoke_mixed_sweep/${SMOKE}/${RUN_REL#runs/}"
 # TRAIN_SETS: extra "--set k=v" overrides for train.py (space-separated k=v list).
 SET_ARGS=(); for kv in ${TRAIN_SETS:-}; do SET_ARGS+=(--set "$kv"); done
 DEVICE="${DEVICE:-cuda}"

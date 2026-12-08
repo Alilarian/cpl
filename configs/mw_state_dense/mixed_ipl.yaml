@@ -1,0 +1,84 @@
+# IPL-IQL (Hejna & Sadigh 2023, Algorithm 2) baseline, trained on MixedFeedbackBuffer's named choice-set
+# sub-batches -- research/algs/ipl_iql.py::MixedIPL. One config for a single feedback type (one component,
+# weight 1.0) and for any mix (one component per type, weights = data fractions).
+#
+# Loss/optimizer settings = the reference's MetaWorld config
+# (baselines/inverse-preference-learning-main/configs/metaworld/ipl_iql.yaml): expectile 0.75, actor
+# temperature beta 0.3333 (weights exp((Q - V) / beta)), implied-reward L2 coefficient 3, Polyak tau 0.005,
+# lr 3e-4, ensemble-2 critic, ensemble-1 value net. Network sizes = mixed_piql.yaml (2 x 512, deterministic
+# tanh actor with dropout 0.25), so ARIC / PIQL / IPL differ in the objective, not the architecture.
+# No reward network and no BC warm-up: the critic is fit on the choices from step 0.
+#
+# 250k steps, the budget of the mixing sweep (cosine T_max matched). This file is a full copy of
+# mixed_piql_250k.yaml's shape rather than an `import:` override because Config.load's import merge is
+# shallow: a per-run override of trainer_kwargs / schedule_kwargs would replace the whole dict.
+#
+# Per-run configs (scripts/generate_mixed_sweep_manifest.py --alg ipl, scripts/generate_ipl_single_manifest.py)
+# restate alg_kwargs and dataset_kwargs in full for the same reason.
+
+alg: MixedIPL
+alg_kwargs:
+  tau: 0.005
+  target_freq: 1
+  expectile: 0.75
+  beta: 0.3333                  # actor temperature: exp((Q_target - V) / beta), capped at clip_score
+  clip_score: 100.0
+  reward_reg_coef: 3.0          # the reference's chi2_coeff: coefficient on mean(r_hat ** 2)
+  rl_discount: 0.99             # V(s') bootstrap discount; the per-type segment discounts are component_discounts
+  target_clipping: false        # off in the reference's MetaWorld config
+  component_weights: {}         # per-run override: {<component>: weight}; default 1.0
+  component_discounts: {}       # per-run override: {cum_estop: 0.99}; default flat sum
+  final_transition_components: []   # components that must supply next_obs_last (the last action's successor)
+
+optim: Adam
+optim_kwargs:
+  lr: 0.0003
+
+network: ActorCriticValuePolicy
+network_kwargs:
+  actor_class: ContinuousMLPActor
+  actor_kwargs:
+    dropout: 0.25 # only actor gets dropout sometimes.
+    output_act: ["import", "torch.nn", "Tanh"]
+  critic_class: ContinuousMLPCritic
+  critic_kwargs:
+    ensemble_size: 2
+  value_class: MLPValue
+  value_kwargs:
+    ensemble_size: 1
+  act: ["import", "torch.nn", "ReLU"]
+  hidden_layers: [512, 512]
+  ortho_init: True
+
+checkpoint: null
+
+eval_env: mw_drawer-open-v2
+
+# components filled in per run; see research/datasets/mixed_buffer.py for the (obs, action, label) contract.
+dataset: MixedFeedbackBuffer
+dataset_kwargs:
+  batch_size: 96
+  components: []
+
+schedule:
+  actor: ["import", "torch.optim.lr_scheduler", "CosineAnnealingLR"]
+schedule_kwargs:
+  actor:
+    T_max: 250000
+
+processor: null
+
+trainer_kwargs: # Arguments given to Algorithm.train
+  total_steps: 250000
+  log_freq: 500
+  profile_freq: 500
+  eval_freq: 5000
+  eval_fn: eval_policy
+  eval_kwargs:
+    num_ep: 25
+  loss_metric: reward
+  train_dataloader_kwargs:
+    num_workers: 0
+    batch_size: null
+
+seed: null

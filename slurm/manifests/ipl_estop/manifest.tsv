@@ -1,0 +1,12 @@
+slurm/manifests/ipl_estop/configs/0001.yaml	runs/mw_cum_estop_oracle_ipl/mw_button-press-v2/cum_estop_s0
+slurm/manifests/ipl_estop/configs/0002.yaml	runs/mw_cum_estop_oracle_ipl/mw_button-press-v2/cum_estop_s1
+slurm/manifests/ipl_estop/configs/0003.yaml	runs/mw_cum_estop_oracle_ipl/mw_button-press-v2/cum_estop_s2
+slurm/manifests/ipl_estop/configs/0004.yaml	runs/mw_cum_estop_oracle_ipl/mw_door-open-v2/cum_estop_s0
+slurm/manifests/ipl_estop/configs/0005.yaml	runs/mw_cum_estop_oracle_ipl/mw_door-open-v2/cum_estop_s1
+slurm/manifests/ipl_estop/configs/0006.yaml	runs/mw_cum_estop_oracle_ipl/mw_door-open-v2/cum_estop_s2
+slurm/manifests/ipl_estop/configs/0007.yaml	runs/mw_cum_estop_oracle_ipl/mw_drawer-open-v2/cum_estop_s0
+slurm/manifests/ipl_estop/configs/0008.yaml	runs/mw_cum_estop_oracle_ipl/mw_drawer-open-v2/cum_estop_s1
+slurm/manifests/ipl_estop/configs/0009.yaml	runs/mw_cum_estop_oracle_ipl/mw_drawer-open-v2/cum_estop_s2
+slurm/manifests/ipl_estop/configs/0010.yaml	runs/mw_cum_estop_oracle_ipl/mw_plate-slide-v2/cum_estop_s0
+slurm/manifests/ipl_estop/configs/0011.yaml	runs/mw_cum_estop_oracle_ipl/mw_plate-slide-v2/cum_estop_s1
+slurm/manifests/ipl_estop/configs/0012.yaml	runs/mw_cum_estop_oracle_ipl/mw_plate-slide-v2/cum_estop_s2

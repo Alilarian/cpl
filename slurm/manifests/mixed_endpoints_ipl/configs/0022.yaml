@@ -1,0 +1,27 @@
+import: configs/mw_state_dense/mixed_ipl.yaml
+eval_env: mw_plate-slide-v2
+seed: 0
+alg_kwargs:
+  tau: 0.005
+  target_freq: 1
+  expectile: 0.75
+  beta: 0.3333
+  clip_score: 100.0
+  reward_reg_coef: 3.0
+  rl_discount: 0.99
+  target_clipping: false
+  component_discounts: {}
+  final_transition_components: []
+  component_weights:
+    corr: 1.0
+dataset_kwargs:
+  batch_size: 96
+  components:
+  - name: corr
+    dataset_class: CorrBuffer
+    weight: 1.0
+    dataset_kwargs:
+      path: /scratch/general/vast/u1472210/mw_de_labels/mw_plate-slide-v2/corr_labels.npz
+      capacity: null
+      subsample_n: 10000
+      subsample_seed: 0

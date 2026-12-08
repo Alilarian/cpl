@@ -20,7 +20,7 @@ def try_wandb_setup(path, config):
 
     project_dir = os.path.dirname(os.path.dirname(__file__))
     project_name = os.getenv("WANDB_PROJECT", os.path.basename(project_dir))
-    wandb_dir = os.path.join(os.path.dirname(project_dir), "wandb")
+    wandb_dir = os.getenv("WANDB_DIR") or os.path.join(os.path.dirname(project_dir), "wandb")
     os.makedirs(wandb_dir, exist_ok=True)
 
     # Resume an existing run if a run-ID was saved from a previous attempt.

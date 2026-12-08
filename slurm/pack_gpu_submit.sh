@@ -22,6 +22,9 @@
 PACK="${PACK:-4}"
 CPUS="${CPUS:-4}"
 MEM="${MEM:-64G}"
+# IPL jobs write their run folders and W&B files here instead of the repo: 360 runs of about 37 MB do not fit
+# in the home directory's quota. The IPL submit scripts pass it to the inner launcher as RUNS_ROOT.
+IPL_RUNS_ROOT="${IPL_RUNS_ROOT:-/scratch/general/vast/u1472210/cpl_runs}"
 PARTITION="${PARTITION:-rai-gpu-grn}"
 case "$PARTITION" in
     rai-gpu-grn)

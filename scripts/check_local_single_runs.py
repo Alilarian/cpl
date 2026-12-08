@@ -3,14 +3,16 @@ Checks for the local matched single-type runs (scripts/generate_local_single_man
 
   python scripts/check_local_single_runs.py configs [--manifest M]
       Before launching. Merges every config with its import (the shallow rule of research/utils/config.py) and checks:
-      env/seed match the run folder, 250k steps, CPL bc_steps 0, PIQL cosine T_max 250k, lr = the folder's lr tag,
+      env/seed match the run folder, every run has the same length (250k final runs, 100k tuning runs), CPL bc_steps 0,
+      PIQL cosine T_max 250k (also in shorter runs, which stop early on the final schedule), lr = the folder's lr tag,
       label files exist, 10k labels drawn at random with subsample_seed 0, and that EVERY run of an (env, type)
       (all algorithms, learning rates and seeds) reads exactly the same data spec. One line per (type, alg, lr).
-  python scripts/check_local_single_runs.py runs [--manifest M] [--max-step 250000] [--old]
+  python scripts/check_local_single_runs.py runs [--manifest M] [--max-step N] [--old]
       During/after the runs. Progress per (type, alg, lr). Finished runs (training_complete) are checked: saved
-      config.yaml as above, 51 evals 0..250k, lr/actor (CPL constant at its lr = no warm-up; PIQL cosine lr -> 0).
-      Score = peak of an 8-eval rolling mean over <= --max-step (the metric of scripts/plot_aric_vs_piql_six.py);
-      runs whose log reached --max-step are scored, so --max-step 100000 ranks stage-1 runs (STAGE_STEPS=100000).
+      config.yaml as above, an eval every eval_freq from 0 to the run length, lr/actor (CPL constant at its lr = no
+      warm-up; PIQL on the 250k cosine). Score = peak of an 8-eval rolling mean over <= --max-step (default: the run
+      length; the metric of scripts/plot_aric_vs_piql_six.py); runs whose log reached --max-step are scored, so e.g.
+      --max-step 100000 ranks stage-1 runs (STAGE_STEPS=100000).
       Prints per env mean +- sd over seeds and the task average (per-seed mean over envs, mean +- sd over seeds),
       and, when the manifest has several learning rates, the LR choice per algorithm: mean over types x envs x seeds
       of the score and of the last-10-eval mean. --old adds the paper figure's current numbers.
@@ -33,7 +35,8 @@ TYPES = ["demo", "corr", "cum_estop", "pref", "scalar_window", "credit_s11"]
 NAMES = {"demo": "Demonstration", "corr": "Correction", "cum_estop": "Intervention", "pref": "Comparison",
          "scalar_window": "Rating", "credit_s11": "Highlight"}
 ALG_NAME = {"cpl": "ARIC", "piql": "PIQL"}
-STEPS, BUDGET, WIN = 250000, 10000, 8
+FINAL_STEPS, BUDGET, WIN = 250000, 10000, 8
+RUN_STEPS = FINAL_STEPS          # set from the manifest's configs in main()
 DEFAULT_LR = {"cpl": 1e-4, "piql": 3e-4}
 ERRORS = []
 
@@ -79,7 +82,9 @@ def data_spec(cfg):
 def check_cfg(cfg, env, typ, alg, lr, seed, where):
     if cfg.get("eval_env") != env: err(f"{where}: eval_env {cfg.get('eval_env')} != {env}")
     if cfg.get("seed") != seed: err(f"{where}: seed {cfg.get('seed')} != {seed}")
-    if cfg["trainer_kwargs"]["total_steps"] != STEPS: err(f"{where}: total_steps {cfg['trainer_kwargs']['total_steps']}")
+    if cfg["trainer_kwargs"]["total_steps"] != RUN_STEPS: err(f"{where}: total_steps {cfg['trainer_kwargs']['total_steps']} != {RUN_STEPS}")
+    if cfg["trainer_kwargs"].get("train_dataloader_kwargs", {}).get("batch_size", 0) is not None:
+        err(f"{where}: train_dataloader_kwargs.batch_size is not null (trainer_kwargs lost in a shallow merge?)")
     want_lr = DEFAULT_LR[alg] if lr is None else lr
     if abs(cfg["optim_kwargs"]["lr"] - want_lr) > 1e-12: err(f"{where}: lr {cfg['optim_kwargs']['lr']} != {want_lr}")
     if set(cfg["optim_kwargs"]) != {"lr"}: err(f"{where}: per-network optim_kwargs {cfg['optim_kwargs']} (expected one shared lr)")
@@ -87,7 +92,7 @@ def check_cfg(cfg, env, typ, alg, lr, seed, where):
     if alg == "cpl" and ak.get("bc_steps", 0) != 0: err(f"{where}: CPL bc_steps {ak.get('bc_steps')} (warm-up)")
     if alg == "piql":
         tmax = (cfg.get("schedule_kwargs") or {}).get("actor", {}).get("T_max")
-        if tmax != STEPS: err(f"{where}: PIQL cosine T_max {tmax} != {STEPS}")
+        if tmax != FINAL_STEPS: err(f"{where}: PIQL cosine T_max {tmax} != {FINAL_STEPS}")
     spec = data_spec(cfg)
     total = 0
     for path, sub_n, cap, sub_seed in spec:
@@ -162,22 +167,26 @@ def score(rows, max_step):
 
 
 def check_finished(run, env, typ, alg, lr, seed, rows):
-    steps = [int(float(r["step"])) for r in rows]
-    if steps != list(range(0, STEPS + 1, 5000)):
-        err(f"{run}: eval steps {steps[:2]}..{steps[-1:]} ({len(steps)} rows), expected 0..{STEPS} every 5000")
-    want = DEFAULT_LR[alg] if lr is None else lr
-    if "lr/actor" in rows[0]:
-        lrs = [float(r["lr/actor"]) for r in rows]
-        if alg == "cpl" and any(abs(x - want) > 1e-12 for x in lrs): err(f"{run}: CPL lr not constant {want} {lrs[:4]}")
-        if alg == "piql" and not (abs(lrs[0] - want) < 0.01 * want and lrs[-1] < 1e-3 * want):
-            err(f"{run}: PIQL lr {lrs[0]}..{lrs[-1]} is not cosine {want} -> 0 over {STEPS}")
-    else:
-        err(f"{run}: no lr/actor column")
     saved = os.path.join(REPO, run, "config.yaml")
-    if os.path.exists(saved):
-        check_cfg(yaml.load(open(saved), Loader=yaml.Loader), env, typ, alg, lr, seed, run + " (saved config)")
-    else:
+    cfg = yaml.load(open(saved), Loader=yaml.Loader) if os.path.exists(saved) else None
+    if cfg is None:
         err(f"{run}: no saved config.yaml")
+    else:
+        check_cfg(cfg, env, typ, alg, lr, seed, run + " (saved config)")
+    tk = cfg["trainer_kwargs"] if cfg else {"total_steps": RUN_STEPS, "eval_freq": 5000}
+    steps = [int(float(r["step"])) for r in rows]
+    if steps != list(range(0, tk["total_steps"] + 1, tk["eval_freq"])):
+        err(f"{run}: eval steps {steps[:2]}..{steps[-1:]} ({len(steps)} rows), expected 0..{tk['total_steps']} every {tk['eval_freq']}")
+    want = DEFAULT_LR[alg] if lr is None else lr
+    if "lr/actor" not in rows[0]:
+        err(f"{run}: no lr/actor column"); return
+    lrs = [float(r["lr/actor"]) for r in rows]
+    if alg == "cpl" and any(abs(x - want) > 1e-12 for x in lrs):
+        err(f"{run}: CPL lr not constant {want} {lrs[:4]}")
+    if alg == "piql":       # logged after the step's scheduler.step(): cosine at (step + 1) / T_max
+        expect = [want * (1 + np.cos(np.pi * (s + 1) / FINAL_STEPS)) / 2 for s in steps]
+        if max(abs(x - e) for x, e in zip(lrs, expect)) > 0.01 * want:
+            err(f"{run}: PIQL lr {lrs[0]:.3g}..{lrs[-1]:.3g} is not the {want} cosine over {FINAL_STEPS} ({expect[-1]:.3g} expected last)")
 
 
 def old_numbers():
@@ -259,7 +268,7 @@ def cmd_runs(a):
                 print(f"  {ALG_NAME[alg]} lr {lr_str(alg, lr)}: peak {pk * 100:5.1f}   last-10 mean {l10 * 100:5.1f}   ({len(cells)} cells)")
     if a.old:
         try:
-            table(old_numbers(), "Paper figure now (scripts/plot_aric_vs_piql_six.py sources)", STEPS)
+            table(old_numbers(), "Paper figure now (scripts/plot_aric_vs_piql_six.py sources)", FINAL_STEPS)
         except Exception as e:
             print(f"\n(--old failed: {e!r})")
 
@@ -268,9 +277,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("what", choices=["configs", "runs"])
     ap.add_argument("--manifest", default="configs/local_single_250k/manifest.tsv")
-    ap.add_argument("--max-step", type=int, default=STEPS, help="runs: score runs whose log reached this step, over <= it")
+    ap.add_argument("--max-step", type=int, default=None, help="runs: score runs whose log reached this step, over <= it (default: run length)")
     ap.add_argument("--old", action="store_true", help="runs: also print the paper figure's current numbers")
     a = ap.parse_args()
+    global RUN_STEPS
+    RUN_STEPS = load_cfg(read_manifest(a.manifest)[0][0])["trainer_kwargs"]["total_steps"]
+    if a.max_step is None:
+        a.max_step = RUN_STEPS
+    print(f"run length {RUN_STEPS // 1000}k steps (from the manifest)")
     (cmd_configs if a.what == "configs" else cmd_runs)(a)
     if ERRORS:
         print(f"\n{len(ERRORS)} PROBLEM(S):")

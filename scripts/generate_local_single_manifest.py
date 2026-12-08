@@ -17,13 +17,14 @@ many runs stopped before 250k). Rating / Highlight PIQL ran a 500k cosine schedu
   * --lr-cpl / --lr-piql set optim_kwargs.lr (PIQL: shared by actor, critic, value and reward optimizers) and
     tag the run folder <alg>_lr<lr>_s<seed>; without them the base configs' lr is used (CPL 1e-4, PIQL 3e-4).
 
-Learning-rate tuning (tuning seed 100, kept apart from the reported seeds 0-2):
+Learning-rate tuning (tuning seed 100, kept apart from the reported seeds 0-2; 100k steps = the first 100k of a final
+run, the PIQL cosine still spans 250k):
     python scripts/generate_local_single_manifest.py --out configs/local_lr_tune --run-root runs/local_lr_tune \
-        --seeds 100 --envs door-open drawer-open --lr-cpl 3e-5 1e-4 1e-3 --lr-piql 3e-5 1e-4 1e-3
+        --seeds 100 --envs door-open drawer-open --lr-cpl 3e-5 1e-4 1e-3 --lr-piql 3e-5 1e-4 1e-3 --steps 100000
 The same tuning on CHPC (everything in slurm/lr_tune/, see slurm/lr_tune/submit.sh; labels.sha256 lets submit.sh check
 that CHPC's label files are byte-identical to the local copies used for the final runs):
     python scripts/generate_local_single_manifest.py --out slurm/lr_tune --run-root runs/lr_tune \
-        --seeds 100 --envs door-open drawer-open --lr-cpl 3e-5 1e-4 1e-3 --lr-piql 3e-5 1e-4 1e-3 \
+        --seeds 100 --envs door-open drawer-open --lr-cpl 3e-5 1e-4 1e-3 --lr-piql 3e-5 1e-4 1e-3 --steps 100000 \
         --labels-dir /scratch/general/vast/u1472210/mw_de_labels \
         --scalar-window-dir /scratch/general/vast/u1472210/scalar_window_labels --write-sha256
 Final runs with the chosen rates:
@@ -54,12 +55,23 @@ def lr_tag(lr):
     return f"{lr:.0e}"                                                     # 3e-05, 1e-04, 1e-03
 
 
-def build(alg, typ, env, seed, lr, labels_dir=LABELS_DIR, sw_dir=LABELS_DIR):
+FINAL_STEPS = 250000
+
+
+def build(alg, typ, env, seed, lr, labels_dir=LABELS_DIR, sw_dir=LABELS_DIR, steps=FINAL_STEPS):
     cfg = copy.deepcopy(sweep.build_endpoint(alg, typ, env, seed, labels_dir, sw_dir))
     for c in cfg["dataset_kwargs"]["components"]:                         # random 10k for every type, Rating included
         c["dataset_kwargs"].update(capacity=None, subsample_n=BUDGET, subsample_seed=SUBSAMPLE_SEED)
     if lr is not None:
         cfg["optim_kwargs"] = {"lr": lr}                                   # replaces the base's optim_kwargs (only lr there)
+    if steps != FINAL_STEPS:
+        # Shorter runs stop early but keep the final runs' schedule (PIQL cosine T_max stays 250k), so a run is exactly
+        # the first `steps` steps of a final run and can be resumed to 250k later. trainer_kwargs is restated in full:
+        # the import merge is shallow, and a partial dict would drop train_dataloader_kwargs (batch_size: null).
+        with open(os.path.join(REPO, sweep.BASE_CONFIG[alg])) as f:
+            tk = yaml.safe_load(f)["trainer_kwargs"]
+        assert tk["total_steps"] == FINAL_STEPS, tk
+        cfg["trainer_kwargs"] = dict(tk, total_steps=steps)
     return cfg
 
 
@@ -72,6 +84,8 @@ def main():
     ap.add_argument("--types", nargs="+", default=TYPES, choices=TYPES)
     ap.add_argument("--lr-cpl", type=float, nargs="+", default=[None])
     ap.add_argument("--lr-piql", type=float, nargs="+", default=[None])
+    ap.add_argument("--steps", type=int, default=FINAL_STEPS,
+                    help="training steps; below 250k the runs stop early on the 250k schedule (e.g. 100000 for tuning)")
     ap.add_argument("--labels-dir", default=LABELS_DIR, help="label folder as the training machine sees it")
     ap.add_argument("--scalar-window-dir", default=None, help="scalar_window_labels.npz folder (default: --labels-dir)")
     ap.add_argument("--write-sha256", action="store_true",
@@ -91,7 +105,7 @@ def main():
                 for seed in a.seeds:
                     i += 1
                     rel = os.path.join(a.out, "configs", f"{i:04d}.yaml")
-                    cfg = build(alg, typ, env, seed, lr, a.labels_dir, sw_dir)
+                    cfg = build(alg, typ, env, seed, lr, a.labels_dir, sw_dir, a.steps)
                     with open(os.path.join(REPO, rel), "w") as f:
                         yaml.dump(cfg, f, sort_keys=False)
                     leaf = f"{alg}_s{seed}" if lr is None else f"{alg}_lr{lr_tag(lr)}_s{seed}"

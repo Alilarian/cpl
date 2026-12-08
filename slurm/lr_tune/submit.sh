@@ -4,7 +4,8 @@
 # run folders and W&B files go to RUNS_ROOT on scratch, not to the repo's runs/ or slurm/logs/.
 #
 #   60 runs = lr {3e-5, 1e-4, 1e-3} x {CPL, PIQL} x {demo, corr, pref, scalar_window, credit_s11}
-#             x {door-open, drawer-open} x tuning seed 100; 10k labels (random draw, seed 0), 250k steps, no warm-up.
+#             x {door-open, drawer-open} x tuning seed 100; 10k labels (random draw, seed 0), no warm-up,
+#             100k steps: the first 100k of a final 250k run (PIQL cosine T_max stays 250k; resumable to 250k).
 #   (made by scripts/generate_local_single_manifest.py; see its docstring)
 #
 # Usage, from the repo root on CHPC:
@@ -19,7 +20,7 @@
 # the partitions in PARTITIONS:
 #   rai-gpu-grn        qos rai-gpu-grn,          account rai,    env cpl_gpu     (H200)
 #   soc-gpu-class-grn  qos soc-gpu-students-grn, account dbrown, env cpl_gpu_bw  (Blackwell)
-# Env overrides: PACK, CPUS (default 2 x PACK), MEM (64G), TIME (default 24:00:00, lowered to each QOS's MaxWall),
+# Env overrides: PACK, CPUS (default 2 x PACK), MEM (64G), TIME (default 12:00:00, lowered to each QOS's MaxWall),
 #   PARTITIONS ("rai-gpu-grn soc-gpu-class-grn"), RUNS_ROOT (/scratch/general/vast/u1472210/lr_tune),
 #   WANDB_MODE (offline; `wandb sync $RUNS_ROOT/wandb/wandb/offline-run-*` later), WANDB_PROJECT (mw-lr-tune),
 #   SKIP_HASH=1 (skip the label checksum check), DRY_RUN=1.
@@ -32,7 +33,7 @@ RUNS_ROOT="${RUNS_ROOT:-/scratch/general/vast/u1472210/lr_tune}"
 PACK="${PACK:-5}"
 CPUS="${CPUS:-$(( 2 * PACK ))}"
 MEM="${MEM:-64G}"
-TIME="${TIME:-24:00:00}"
+TIME="${TIME:-12:00:00}"
 read -r -a PARTS <<< "${PARTITIONS:-rai-gpu-grn soc-gpu-class-grn}"
 NLINES=$(grep -c . "$MANIFEST")
 

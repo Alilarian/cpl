@@ -4,13 +4,14 @@ Checks for the local matched single-type runs (scripts/generate_local_single_man
   python scripts/check_local_single_runs.py configs [--manifest M]
       Before launching. Merges every config with its import (the shallow rule of research/utils/config.py) and checks:
       env/seed match the run folder, every run has the same length (250k/500k final runs, 100k tuning runs), CPL bc_steps 0,
-      PIQL cosine T_max 250k (also in shorter runs, which stop early on it; = run length for longer runs), lr = the lr tag,
+      PIQL / IPL actor cosine T_max 250k (also in shorter runs, which stop early on it; = run length for longer runs),
+      IPL Intervention segment discount 0.99, lr = the lr tag,
       label files exist, 10k labels drawn at random with subsample_seed 0, and that EVERY run of an (env, type)
       (all algorithms, learning rates and seeds) reads exactly the same data spec. One line per (type, alg, lr).
   python scripts/check_local_single_runs.py runs [--manifest M] [--max-step N] [--old]
       During/after the runs. Progress per (type, alg, lr). Finished runs (training_complete) are checked: saved
       config.yaml as above, an eval every eval_freq from 0 to the run length, lr/actor (CPL constant at its lr = no
-      warm-up; PIQL on its cosine). Score = peak of an 8-eval rolling mean over <= --max-step (default: the run
+      warm-up; PIQL / IPL on the cosine). Score = peak of an 8-eval rolling mean over <= --max-step (default: the run
       length; the metric of scripts/plot_aric_vs_piql_six.py); runs whose log reached --max-step are scored, so e.g.
       --max-step 100000 ranks stage-1 runs (STAGE_STEPS=100000).
       Prints per env mean +- sd over seeds and the task average (per-seed mean over envs, mean +- sd over seeds),
@@ -34,16 +35,18 @@ ENVS = ["mw_button-press-v2", "mw_door-open-v2", "mw_drawer-open-v2", "mw_plate-
 TYPES = ["demo", "corr", "cum_estop", "pref", "scalar_window", "credit_s11"]
 NAMES = {"demo": "Demonstration", "corr": "Correction", "cum_estop": "Intervention", "pref": "Comparison",
          "scalar_window": "Rating", "credit_s11": "Highlight"}
-ALG_NAME = {"cpl": "ARIC", "piql": "PIQL"}
+ALG_NAME = {"cpl": "ARIC", "piql": "PIQL", "ipl": "IPL"}
 FINAL_STEPS, BUDGET, WIN = 250000, 10000, 8
 RUN_STEPS = FINAL_STEPS          # set from the manifest's configs in main()
 
 
 def piql_tmax():
-    """PIQL cosine length: 250k for 250k runs and for shorter (tuning) runs, which stop early on the 250k schedule;
+    """PIQL / IPL actor cosine length: 250k for 250k runs and for shorter (tuning) runs, which stop early on the 250k schedule;
     the whole run for longer runs (e.g. 500k)."""
     return max(RUN_STEPS, FINAL_STEPS)
-DEFAULT_LR = {"cpl": 1e-4, "piql": 3e-4}
+DEFAULT_LR = {"cpl": 1e-4, "piql": 3e-4, "ipl": 3e-4}
+COSINE_ALGS = ("piql", "ipl")                # actor lr on CosineAnnealingLR; CPL's is constant
+LABEL_MIRRORS = ["datasets/mw_de_labels", "datasets/cum_estop_labels_oracle"]   # local copies of /scratch/... label files
 ERRORS = []
 
 
@@ -71,7 +74,7 @@ def n_rows(npz):
 
 def parse_run(run):
     """.../<env>/<type>/<alg>[_lr<lr>]_s<seed> -> env, type, alg, lr (None = untagged), seed"""
-    m = re.fullmatch(r".*/(mw_[^/]+)/([^/]+)/(cpl|piql)(?:_lr([^_/]+))?_s(\d+)", run)
+    m = re.fullmatch(r".*/(mw_[^/]+)/([^/]+)/(cpl|piql|ipl)(?:_lr([^_/]+))?_s(\d+)", run)
     if not m:
         raise ValueError(f"cannot parse run path {run}")
     return m[1], m[2], m[3], (float(m[4]) if m[4] else None), int(m[5])
@@ -96,16 +99,19 @@ def check_cfg(cfg, env, typ, alg, lr, seed, where):
     if set(cfg["optim_kwargs"]) != {"lr"}: err(f"{where}: per-network optim_kwargs {cfg['optim_kwargs']} (expected one shared lr)")
     ak = cfg["alg_kwargs"]
     if alg == "cpl" and ak.get("bc_steps", 0) != 0: err(f"{where}: CPL bc_steps {ak.get('bc_steps')} (warm-up)")
-    if alg == "piql":
+    if alg in COSINE_ALGS:
         tmax = (cfg.get("schedule_kwargs") or {}).get("actor", {}).get("T_max")
-        if tmax != piql_tmax(): err(f"{where}: PIQL cosine T_max {tmax} != {piql_tmax()}")
+        if tmax != piql_tmax(): err(f"{where}: {ALG_NAME[alg]} cosine T_max {tmax} != {piql_tmax()}")
+    if alg == "ipl" and typ == "cum_estop" and ak.get("component_discounts") != {"cum_estop": 0.99}:
+        err(f"{where}: IPL Intervention component_discounts {ak.get('component_discounts')} != {{'cum_estop': 0.99}}")
     spec = data_spec(cfg)
     total = 0
     for path, sub_n, cap, sub_seed in spec:
         if env not in path: err(f"{where}: label file {path} is not for {env}")
         full = path if os.path.isabs(path) else os.path.join(REPO, path)
         if not os.path.exists(full):          # a CHPC path (/scratch/...): check the local mirror of the same file
-            full = os.path.join(REPO, "datasets/mw_de_labels", env, os.path.basename(path))
+            full = next((m for m in (os.path.join(REPO, d, env, os.path.basename(path)) for d in LABEL_MIRRORS)
+                         if os.path.exists(m)), full)
         if not os.path.exists(full):
             err(f"{where}: missing label file {path}"); continue
         if cap is not None or sub_n is None or sub_seed != 0:
@@ -122,6 +128,10 @@ def summarize(cfg, alg):
     if alg == "cpl":
         sch = "constant (warm-up inert)" if sch == "linear_warmup" and ak.get("bc_steps", 0) == 0 else sch
         extra = f"alpha {ak.get('alpha')} bias {ak.get('contrastive_bias')} bc_steps {ak.get('bc_steps', 0)}"
+    elif alg == "ipl":
+        sch = f"cosine T_max {cfg['schedule_kwargs']['actor'].get('T_max')}" if sch == "CosineAnnealingLR" else sch
+        extra = (f"beta {ak.get('beta')} expectile {ak.get('expectile')} reg {ak.get('reward_reg_coef')} tau {ak.get('tau')}"
+                 f" discounts {ak.get('component_discounts') or '-'}")
     else:
         sch = f"cosine T_max {cfg['schedule_kwargs']['actor'].get('T_max')}" if sch == "CosineAnnealingLR" else sch
         extra = f"beta {ak.get('beta')} expectile {ak.get('expectile')} reward_steps {ak.get('reward_steps')} bias {ak.get('contrastive_bias')}"
@@ -189,10 +199,10 @@ def check_finished(run, env, typ, alg, lr, seed, rows):
     lrs = [float(r["lr/actor"]) for r in rows]
     if alg == "cpl" and any(abs(x - want) > 1e-12 for x in lrs):
         err(f"{run}: CPL lr not constant {want} {lrs[:4]}")
-    if alg == "piql":       # logged after the step's scheduler.step(): cosine at (step + 1) / T_max
+    if alg in COSINE_ALGS:  # logged after the step's scheduler.step(): cosine at (step + 1) / T_max
         expect = [want * (1 + np.cos(np.pi * (s + 1) / piql_tmax())) / 2 for s in steps]
         if max(abs(x - e) for x, e in zip(lrs, expect)) > 0.01 * want:
-            err(f"{run}: PIQL lr {lrs[0]:.3g}..{lrs[-1]:.3g} is not the {want} cosine over {piql_tmax()} ({expect[-1]:.3g} expected last)")
+            err(f"{run}: {ALG_NAME[alg]} lr {lrs[0]:.3g}..{lrs[-1]:.3g} is not the {want} cosine over {piql_tmax()} ({expect[-1]:.3g} expected last)")
 
 
 def old_numbers():

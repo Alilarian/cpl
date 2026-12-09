@@ -1,0 +1,41 @@
+import: configs/mw_state_dense/mixed_ipl.yaml
+eval_env: mw_door-open-v2
+seed: 100
+alg_kwargs:
+  tau: 0.005
+  target_freq: 1
+  expectile: 0.75
+  beta: 0.3333
+  clip_score: 100.0
+  reward_reg_coef: 3.0
+  rl_discount: 0.99
+  target_clipping: false
+  component_discounts: {}
+  final_transition_components: []
+  component_weights:
+    pref: 1.0
+dataset_kwargs:
+  batch_size: 96
+  components:
+  - name: pref
+    dataset_class: CorrBuffer
+    weight: 1.0
+    dataset_kwargs:
+      path: /scratch/general/vast/u1472210/mw_de_labels/mw_door-open-v2/pref_labels.npz
+      capacity: null
+      subsample_n: 10000
+      subsample_seed: 0
+optim_kwargs:
+  lr: 0.001
+trainer_kwargs:
+  total_steps: 100000
+  log_freq: 500
+  profile_freq: 500
+  eval_freq: 5000
+  eval_fn: eval_policy
+  eval_kwargs:
+    num_ep: 25
+  loss_metric: reward
+  train_dataloader_kwargs:
+    num_workers: 0
+    batch_size: null

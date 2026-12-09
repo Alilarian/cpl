@@ -2,7 +2,7 @@
 # Run on the LOCAL machine (one Duo prompt). Pulls the tuning results from CHPC into their own local folders:
 #   CHPC $RUNS_ROOT/runs/lr_tune/  -> runs/lr_tune/        (log.csv, config.yaml, training_complete, git_hash.txt only)
 #   CHPC slurm/lr_tune/logs/       -> slurm/lr_tune/logs/  (job and per-run logs)
-# then scores them. Safe to re-run while the jobs are still going.
+# then checks and scores them and draws results/lr_tune/{curves,summary,summary_last10}.png. Safe to re-run anytime.
 #   bash slurm/lr_tune/fetch.sh
 # Env: CHPC_HOST (chpc-notch), CHPC_REPO (/uufs/chpc.utah.edu/common/home/u1472210/cpl),
 #      RUNS_ROOT (/scratch/general/vast/u1472210/lr_tune)
@@ -25,3 +25,4 @@ rsync -av -e "ssh -o ControlPath=$CP" "${CHPC_HOST}:${CHPC_REPO}/slurm/lr_tune/l
 
 echo
 /home/alilarian/enter/envs/mujoco_cap/bin/python scripts/check_local_single_runs.py runs --manifest slurm/lr_tune/manifest.tsv || true
+/home/alilarian/enter/envs/mujoco_cap/bin/python scripts/plot_lr_tune.py || true

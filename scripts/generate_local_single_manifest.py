@@ -65,13 +65,20 @@ def build(alg, typ, env, seed, lr, labels_dir=LABELS_DIR, sw_dir=LABELS_DIR, ste
     if lr is not None:
         cfg["optim_kwargs"] = {"lr": lr}                                   # replaces the base's optim_kwargs (only lr there)
     if steps != FINAL_STEPS:
-        # Shorter runs stop early but keep the final runs' schedule (PIQL cosine T_max stays 250k), so a run is exactly
-        # the first `steps` steps of a final run and can be resumed to 250k later. trainer_kwargs is restated in full:
-        # the import merge is shallow, and a partial dict would drop train_dataloader_kwargs (batch_size: null).
+        # Shorter runs stop early but keep the 250k runs' schedule (PIQL cosine T_max stays 250k), so a run is exactly
+        # the first `steps` steps of a 250k run and can be resumed to 250k later. Longer runs (e.g. 500k) get the PIQL
+        # cosine over the whole run (T_max = steps): with T_max 250k the lr would reach 0 at 250k and rise again.
+        # trainer_kwargs / schedule_kwargs are restated in full: the import merge is shallow, and a partial dict
+        # would drop train_dataloader_kwargs (batch_size: null).
         with open(os.path.join(REPO, sweep.BASE_CONFIG[alg])) as f:
-            tk = yaml.safe_load(f)["trainer_kwargs"]
-        assert tk["total_steps"] == FINAL_STEPS, tk
-        cfg["trainer_kwargs"] = dict(tk, total_steps=steps)
+            base = yaml.safe_load(f)
+        assert base["trainer_kwargs"]["total_steps"] == FINAL_STEPS, base["trainer_kwargs"]
+        cfg["trainer_kwargs"] = dict(base["trainer_kwargs"], total_steps=steps)
+        if alg == "piql" and steps > FINAL_STEPS:
+            sk = copy.deepcopy(base["schedule_kwargs"])
+            assert sk["actor"]["T_max"] == FINAL_STEPS, sk
+            sk["actor"]["T_max"] = steps
+            cfg["schedule_kwargs"] = sk
     return cfg
 
 
@@ -85,7 +92,8 @@ def main():
     ap.add_argument("--lr-cpl", type=float, nargs="+", default=[None])
     ap.add_argument("--lr-piql", type=float, nargs="+", default=[None])
     ap.add_argument("--steps", type=int, default=FINAL_STEPS,
-                    help="training steps; below 250k the runs stop early on the 250k schedule (e.g. 100000 for tuning)")
+                    help="training steps; below 250k the runs stop early on the 250k schedule (e.g. 100000 for tuning); "
+                         "above 250k the PIQL cosine spans the whole run (e.g. 500000)")
     ap.add_argument("--labels-dir", default=LABELS_DIR, help="label folder as the training machine sees it")
     ap.add_argument("--scalar-window-dir", default=None, help="scalar_window_labels.npz folder (default: --labels-dir)")
     ap.add_argument("--write-sha256", action="store_true",

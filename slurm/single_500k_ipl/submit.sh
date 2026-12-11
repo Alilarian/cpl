@@ -18,17 +18,19 @@
 #   bash slurm/single_500k_ipl/submit.sh             submit every run that has no training_complete yet
 #   bash slurm/single_500k_ipl/submit.sh status      progress per run, and these runs' jobs in the queue
 # Rerunning submit.sh after jobs end (e.g. a walltime kill) resubmits only the unfinished runs; they resume from
-# their final_model.pt. It refuses if a selected run is already in a queued or running job (job comment = its lines).
+# their final_model.pt. Runs already in a queued or running job are skipped (job comment = its manifest lines).
 #
 # One GPU job = 1 GPU running PACK runs side by side (default 4). 72 runs -> 18 GPU jobs:
 #   soc-gpu-kp         2 GPU jobs (SHORT_GPUS), non-demo runs only                      P100, kingspeak
 #   rai-gpu-grn        } the groups that hold a Demonstration run (one demo per GPU)    H200
-#   granite-gpu        }                                                                H100 / L40S
+#   dbrown-gpu-np      }                                                                A6000, notchpeak
+#   soc-gpu-np         }                                                                mixed, <= 12 h, notchpeak
+#   (granite-gpu is no longer in the default list: the dbrown account lost that QOS, 2026-12-11)
 #   soc-gpu-class-grn  the groups without a Demonstration run (NODEMO_PARTITION)        Blackwell, env cpl_gpu_bw
 # Timing estimate from the 250k IPL pilot, doubled: a 500k demo run about 15-19 h on a fast card (about 2 days on the
 # RTX PRO 4000, which is why demo is kept off soc-gpu-class-grn); others shorter. Walltime 24h; rerun for leftovers.
 # Env overrides: PACK, CPUS (default 2 x PACK), MEM (64G), TIME (24:00:00, lowered to each QOS's MaxWall),
-#   PARTITIONS ("rai-gpu-grn granite-gpu"), NODEMO_PARTITION (soc-gpu-class-grn; "" = none), SHORT_PARTITION,
+#   PARTITIONS ("rai-gpu-grn dbrown-gpu-np soc-gpu-np"), NODEMO_PARTITION (soc-gpu-class-grn; "" = none), SHORT_PARTITION,
 #   SHORT_GPUS (2; 0 = none), CLUSTERS, RUNS_ROOT, WANDB_MODE (offline), WANDB_PROJECT (mw-single-500k),
 #   SKIP_HASH=1, DRY_RUN=1.
 #   TYPES="cum_estop"  submit only these feedback types (demo cum_estop corr pref credit_s11 scalar_window; default all).
@@ -43,7 +45,7 @@ PACK="${PACK:-4}"
 CPUS="${CPUS:-$(( 2 * PACK ))}"
 MEM="${MEM:-64G}"
 TIME="${TIME:-24:00:00}"
-read -r -a PARTS <<< "${PARTITIONS:-rai-gpu-grn granite-gpu}"
+read -r -a PARTS <<< "${PARTITIONS:-rai-gpu-grn dbrown-gpu-np soc-gpu-np}"
 NODEMO_PARTITION="${NODEMO_PARTITION-soc-gpu-class-grn}"
 SHORT_PARTITION="${SHORT_PARTITION:-soc-gpu-kp}"
 SHORT_GPUS="${SHORT_GPUS:-2}"
@@ -87,13 +89,15 @@ for (( t = 1; t <= NLINES; t++ )); do
 done
 (( ${#TASKS[@]} > 0 )) || { echo "Nothing to submit: every selected run is complete (TYPES='${TYPES:-all}')."; exit 0; }
 
-# Never start a second writer in a run folder: refuse if a selected line is in a queued or running ipl5_ job.
+# Never start a second writer in a run folder: leave out lines that a queued or running ipl5_ job already holds.
 held=",$(sq -u "$USER" -h -o "%j|%k" | awk -F'|' '$1 ~ /^ipl5_/ {print $2}' | tr '\n' ','),"
-if [[ -z "${DRY_RUN:-}" ]]; then
-    for t in "${TASKS[@]}"; do
-        [[ "$held" != *",$t,"* ]] || { echo "ERROR: manifest line $t is already in a queued/running job (bash ${HERE}/submit.sh status)"; exit 1; }
-    done
-fi
+FREE=(); skipped=0
+for t in "${TASKS[@]}"; do
+    if [[ "$held" == *",$t,"* ]]; then skipped=$((skipped + 1)); else FREE+=("$t"); fi
+done
+(( skipped == 0 )) || echo "Skipping ${skipped} run(s) already in a queued or running job."
+(( ${#FREE[@]} )) || { echo "Nothing to submit: every unfinished run is already queued or running."; exit 0; }
+TASKS=("${FREE[@]}")
 
 # 2a. SHORT_GPUS GPU jobs on SHORT_PARTITION take non-demo IPL runs, PACK each, lightest types first and taken in
 #     turn so every type is represented. SHORT_GPUS=0: none.
@@ -140,6 +144,7 @@ to_min() {   # D-HH:MM:SS or HH:MM:SS -> minutes ("" if unreadable)
     IFS=: read -r h m x <<< "$s"
     if [[ "$d" =~ ^[0-9]+$ && "$h" =~ ^[0-9]+$ && "$m" =~ ^[0-9]+$ ]]; then echo $(( 10#$d * 1440 + 10#$h * 60 + 10#$m )); fi
 }
+FAILED=()
 submit_part() {   # submit_part <partition> <group> ...
     local part="$1" qos acct env tag cluster="" t maxwall i l x names
     shift
@@ -175,7 +180,8 @@ submit_part() {   # submit_part <partition> <group> ...
         echo "   DRY_RUN: ${cmd[*]}"
     else
         TASK_GROUPS="${groups[*]}" RUNS_ROOT="$RUNS_ROOT" CONDA_ENV_NAME="$env" DEVICE=cuda \
-            WANDB_MODE="${WANDB_MODE:-offline}" WANDB_PROJECT="${WANDB_PROJECT:-mw-single-500k}" "${cmd[@]}"
+            WANDB_MODE="${WANDB_MODE:-offline}" WANDB_PROJECT="${WANDB_PROJECT:-mw-single-500k}" "${cmd[@]}" \
+            || { echo "   SUBMISSION FAILED on ${part}; continuing with the other partitions."; FAILED+=("$part"); }
     fi
 }
 [[ -n "${DRY_RUN:-}" ]] || mkdir -p "${HERE}/logs" "$RUNS_ROOT"
@@ -195,3 +201,4 @@ done
 if (( ${#OTHER_GRP[@]} )); then submit_part "$NODEMO_PARTITION" "${OTHER_GRP[@]}"; fi
 submit_part "$SHORT_PARTITION" "${SHORT_GRP[@]}"
 echo "Logs: ${HERE}/logs/   Runs: ${RUNS_ROOT}/runs/single_500k/   Progress: bash ${HERE}/submit.sh status"
+(( ${#FAILED[@]} == 0 )) || { echo "FAILED partitions: ${FAILED[*]} -- fix and rerun; queued runs are skipped."; exit 1; }
